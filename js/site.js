@@ -278,7 +278,6 @@
       cam.x.snap(t.x); cam.y.snap(t.y); cam.s.snap(t.s);
       applyCamera();
       if (stars.length) { seedStars(); updateNight(); }
-      cutCursorLine();
       onScroll();
     }, 120);
   });
@@ -434,151 +433,6 @@
     glideTo(target);
   });
 
-  /* ------------------------------------------------------------ About: the timeline, a logic-analyzer cursor */
-
-  const tlFrame = $("#timeline");
-  const tlBody = $(".plot-body", tlFrame);
-  const TL = JSON.parse(tlBody.dataset.timeline);
-  const tlCursor = $("#tl-cursor");
-  const tlLine = $("#tl-line");
-  const tlTexts = $$(".seg b, .seg span", tlBody);
-  tlBody.append(tlCursor); // the cursor lives in the waveform's own coordinates, past the lane-name gutter
-  const tlDate = $("#tl-date");
-  const tlWhen = $("#tl-when");
-  const tlWhat = $("#tl-what");
-  const tlDoing = $("#tl-doing");
-  const tlSegEls = $$("[data-seg]", tlBody);
-  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-  const today = new Date();
-  const TL_END = TL.t1 - 0.001;
-  const NOW_T = clamp(today.getFullYear() + (today.getMonth() + 0.5) / 12, TL.t0, TL_END);
-  const tlX = (t) => TL.l + ((t - TL.t0) / (TL.t1 - TL.t0)) * (TL.r - TL.l);
-  const tlT = (x) => TL.t0 + ((x - TL.l) / (TL.r - TL.l)) * (TL.t1 - TL.t0);
-  const tlSpring = new Spring(TL.t0, 1.1, 1, 0.0004);
-  let tlShown = -1;
-  let tlTouched = false;
-
-  // The cursor line breaks where it crosses label text, so it never strikes through a word.
-  function cutCursorLine() {
-    const lr = tlLine.getBoundingClientRect();
-    if (!lr.height) return;
-    const gaps = [];
-    for (const el of tlTexts) {
-      if (!el.offsetWidth) continue;
-      const r = el.getBoundingClientRect();
-      if (lr.left >= r.left - 2 && lr.left <= r.right + 2) gaps.push([r.top - lr.top - 2, r.bottom - lr.top + 2]);
-    }
-    if (!gaps.length) { tlLine.style.maskImage = tlLine.style.webkitMaskImage = ""; return; }
-    gaps.sort((a, b) => a[0] - b[0]);
-    const stops = ["#000 0px"];
-    for (const [a, b] of gaps) stops.push(`#000 ${a.toFixed(1)}px`, `transparent ${a.toFixed(1)}px`, `transparent ${b.toFixed(1)}px`, `#000 ${b.toFixed(1)}px`);
-    const mask = `linear-gradient(to bottom, ${stops.join(", ")})`;
-    tlLine.style.maskImage = mask;
-    tlLine.style.webkitMaskImage = mask;
-  }
-
-  function paintTimeline(t) {
-    tlCursor.style.left = `${tlX(t).toFixed(3)}%`;
-    cutCursorLine();
-    const y = Math.floor(t);
-    const m = clamp(Math.floor((t - y) * 12 + 1e-6), 0, 11);
-    if (y * 12 + m === tlShown) return;
-    tlShown = y * 12 + m;
-    const tm = y + (m + 0.5) / 12;
-    const on = [];
-    TL.segs.forEach((s, i) => { if (tm >= s.a && tm < s.b) on.push(i); });
-    tlSegEls.forEach((el) => el.classList.toggle("is-on", on.includes(Number(el.dataset.seg))));
-    const school = on.map((i) => TL.segs[i]).find((s) => s.lane === "school");
-    const work = on.map((i) => TL.segs[i]).find((s) => s.lane === "industry");
-    const lead = work || school;
-    let what = [school, work].filter(Boolean).map((s) => `${s.name}, ${s.sub}`).join(", and ");
-    if (!what) what = tm < TL.segs[0].a ? "Before the B.Tech" : tm < 2025.6 ? "Between Borosil and USC" : "After graduation";
-    tlDate.textContent = `${MONTHS[m]} ${y}`;
-    tlWhen.textContent = `${MONTHS_LONG[m]} ${y}`;
-    tlWhat.textContent = what;
-    tlDoing.textContent = lead ? lead.doing : "";
-    tlDoing.hidden = !lead;
-    tlCursor.setAttribute("aria-valuenow", tm.toFixed(3));
-    tlCursor.setAttribute("aria-valuetext", `${MONTHS_LONG[m]} ${y}: ${what}`);
-  }
-
-  function tlTask(dt) {
-    tlSpring.step(dt);
-    paintTimeline(tlSpring.x);
-    return !tlSpring.done;
-  }
-
-  function tlSet(t, instant = false) {
-    tlTouched = true;
-    tlSpring.target = clamp(t, TL.t0, TL_END);
-    if (instant || reduce) {
-      tlSpring.snap(tlSpring.target);
-      paintTimeline(tlSpring.x);
-    } else {
-      run(tlTask);
-    }
-  }
-
-  const tlAt = (e) => {
-    const r = tlBody.getBoundingClientRect();
-    return tlT(((e.clientX - r.left) / r.width) * 100);
-  };
-  let tlDrag = null;
-  tlFrame.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    if (e.pointerType === "touch") {
-      tlDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, touch: true };
-      return;
-    }
-    tlDrag = { id: e.pointerId };
-    tlFrame.setPointerCapture(e.pointerId);
-    e.preventDefault();
-    tlCursor.focus({ preventScroll: true });
-    tlSet(tlAt(e), true);
-  });
-  tlFrame.addEventListener("pointermove", (e) => {
-    if (!tlDrag || e.pointerId !== tlDrag.id) return;
-    if (tlDrag.touch && !tlDrag.scrub && Math.abs(e.clientX - tlDrag.x) > 6 && Math.abs(e.clientX - tlDrag.x) > Math.abs(e.clientY - tlDrag.y)) {
-      tlDrag.scrub = true;
-    }
-    if (!tlDrag.touch || tlDrag.scrub) tlSet(tlAt(e), true);
-  });
-  tlFrame.addEventListener("pointerup", (e) => {
-    if (tlDrag && tlDrag.touch && e.pointerId === tlDrag.id && Math.hypot(e.clientX - tlDrag.x, e.clientY - tlDrag.y) < 8) {
-      tlSet(tlAt(e));
-    }
-    tlDrag = null;
-  });
-  tlFrame.addEventListener("pointercancel", () => { tlDrag = null; });
-
-  tlCursor.addEventListener("keydown", (e) => {
-    const steps = { ArrowLeft: -1 / 12, ArrowDown: -1 / 12, ArrowRight: 1 / 12, ArrowUp: 1 / 12, PageDown: -1, PageUp: 1 };
-    let t = tlSpring.target;
-    if (e.key in steps) t += steps[e.key];
-    else if (e.key === "Home") t = TL.t0;
-    else if (e.key === "End") t = TL_END;
-    else return;
-    e.preventDefault();
-    tlSet(t);
-  });
-
-  // Arrival: the cursor runs from 2019 to today once, the way an analyzer finishes a capture.
-  paintTimeline(TL.t0);
-  const tlScroll = $("#tl-scroll");
-  tlScroll.scrollLeft = tlScroll.scrollWidth;
-  if ("IntersectionObserver" in window && !reduce) {
-    const tlIO = new IntersectionObserver((entries) => {
-      if (!entries.some((e) => e.isIntersecting)) return;
-      tlIO.disconnect();
-      if (!tlTouched) { tlSpring.target = NOW_T; run(tlTask); }
-    }, { threshold: 0.6 });
-    tlIO.observe(tlScroll);
-  } else {
-    tlSpring.snap(NOW_T);
-    paintTimeline(NOW_T);
-  }
-
   /* ------------------------------------------------------------ About: the stack, built from the transistor up */
 
   const stackGrid = $("#stack-grid");
@@ -639,6 +493,18 @@
       const line = innerHeight * (mqNarrow.matches ? 0.66 : 0.5);
       scrollTo({ top: scrollY + r.top - line + 24, behavior: reduce ? "auto" : "smooth" });
     });
+  });
+
+  /* ------------------------------------------------------------ Writing: the HBM stack assembles once, in view */
+
+  $$(".essay-fig").forEach((fig) => {
+    if (reduce || !("IntersectionObserver" in window)) { fig.classList.add("is-in"); return; }
+    const io = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      io.disconnect();
+      fig.classList.add("is-in");
+    }, { threshold: 0.45 });
+    io.observe(fig);
   });
 
   /* ------------------------------------------------------------ The night: a long exposure that lengthens as you scroll */
@@ -769,12 +635,20 @@
   let pushed = false;
   let currentId = null;
 
+  const sheetClose = $("[data-close]", dlg);
+  // A project chapter or an article can fill the sheet; each keeps its long version in .deep.
+  const isSheetSource = (el) => !!el && (el.classList.contains("chapter") || el.classList.contains("essay"));
+
   function fillSheet(id) {
     const ch = doc.getElementById(id);
-    panel.dataset.group = ch.dataset.group;
-    sheetTitle.innerHTML = $(".chapter-title", ch).innerHTML;
+    const essay = ch.classList.contains("essay");
+    if (ch.dataset.group) panel.dataset.group = ch.dataset.group;
+    else delete panel.dataset.group;
+    panel.classList.toggle("is-essay", essay);
+    sheetClose.setAttribute("aria-label", essay ? "Close preview" : "Close project details");
+    sheetTitle.innerHTML = $(".chapter-title, .essay-title", ch).innerHTML;
     sheetBody.textContent = "";
-    const lede = $(".chapter-lede", ch).cloneNode(true);
+    const lede = $(".chapter-lede, .essay-dek", ch).cloneNode(true);
     lede.className = "sheet-lede";
     sheetBody.append(lede);
     const deep = $(".deep", ch).cloneNode(true);
@@ -828,7 +702,7 @@
 
   function openSheet(id, from, { push = true } = {}) {
     const ch = id && doc.getElementById(id);
-    if (!ch || !ch.classList.contains("chapter")) return;
+    if (!isSheetSource(ch)) return;
     setMenu(false);
     trigger = from || null;
     if (currentId !== id) fillSheet(id);
@@ -868,7 +742,7 @@
 
   dlg.addEventListener("cancel", (e) => { e.preventDefault(); closeSheet(); });
   dlg.addEventListener("click", (e) => { if (e.target === dlg) closeSheet(); });
-  $("[data-close]", dlg).addEventListener("click", () => closeSheet());
+  sheetClose.addEventListener("click", () => closeSheet());
 
   addEventListener("popstate", (e) => {
     const id = e.state && e.state.sheet;
@@ -942,7 +816,7 @@
 
   // Deep links like /#riscv open that project once the page has settled.
   const initial = location.hash.slice(1);
-  if (initial && doc.getElementById(initial) && doc.getElementById(initial).classList.contains("chapter")) {
+  if (initial && isSheetSource(doc.getElementById(initial))) {
     requestAnimationFrame(() => openSheet(initial, $(`[data-open="${initial}"]`), { push: false }));
   }
 })();
